@@ -1,4 +1,5 @@
 ﻿using CounterStrikeSharp.API.Core;
+using CounterStrikeSharp.API.Modules.Entities.Constants;
 using TBAntiCheat.Core;
 
 namespace TBAntiCheat.Detections

@@ -1,0 +1,46 @@
+[Version]
+Signature="$Windows NT$"
+Class=SecurityDevices
+ClassGuid={D94EE5D8-D189-4994-83D2-F68D7D41DC00}
+Provider=%ProviderName%
+DriverVer=03/12/2026,0.7.0.0
+CatalogFile=tbac_driver.cat
+
+[DestinationDirs]
+DefaultDestDir=12 ; System32\Drivers
+
+[SourceDisksNames]
+1=%DiskDesc%,,,"TB Anti-Cheat Driver"
+
+[SourceDisksFiles]
+tbac_driver.sys=1
+
+[Manufacturer]
+%ProviderName%=TBAC_Install,NTAMD64
+
+[TBAC_Install.NTAMD64]
+%TBAC_DeviceDesc%=TBAC_Device,Root\TBAC
+
+[TBAC_Device.NTAMD64.HW]
+AddReg=TBAntiCheat_AddReg
+
+[TBAntiCheat_AddReg]
+HKR,,DevLoader,,*ntkern
+HKR,,NTMPDriver,,tbac_driver.sys
+HKR,,EnumPropPages32,,"Msports.dll,SerialPortPropPageProvider"
+
+[TBAC_Device.NTAMD64.Services]
+AddService = TBAC, 0x00000002, TBAC_Service_Inst
+
+[TBAC_Service_Inst]
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START
+ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %12%\tbac_driver.sys
+DisplayName    = "TB Anti-Cheat Driver"
+LoadOrderGroup = Security
+
+[Strings]
+ProviderName="Killer_bigpoint"
+TBAC_DeviceDesc="TB Anti-Cheat Kernel Driver"
+DiskDesc="TB Anti-Cheat Installation Disk"

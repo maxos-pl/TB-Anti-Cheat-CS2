@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TB Anti-Cheat - Панель управления</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <!-- Login Modal -->
+    <div id="loginModal" class="modal">
+        <div class="modal-content">
+            <h2>🔐 Вход в панель</h2>
+            <p>Введите пароль администратора</p>
+            <input type="password" id="passwordInput" placeholder="Пароль" autofocus>
+            <button onclick="login()">Войти</button>
+            <p id="loginError" class="error"></p>
+        </div>
+    </div>
+
+    <!-- Main Content -->
+    <div id="mainContent" class="hidden">
+        <!-- Header -->
+        <header>
+            <div class="logo">
+                <span class="shield-icon">🛡️</span>
+                <h1>TB Anti-Cheat</h1>
+                <span class="version">v0.5.0</span>
+            </div>
+            <nav>
+                <button class="nav-btn active" data-tab="dashboard">📊 Дашборд</button>
+                <button class="nav-btn" data-tab="players">👥 Игроки</button>
+                <button class="nav-btn" data-tab="detections">⚠️ Детекции</button>
+                <button class="nav-btn" data-tab="bans">🚫 Баны</button>
+                <button class="nav-btn" data-tab="modules">🔧 Модули</button>
+                <button class="nav-btn" data-tab="settings">⚙️ Настройки</button>
+            </nav>
+            <button class="logout-btn" onclick="logout()">🚪 Выход</button>
+        </header>
+
+        <!-- Dashboard Tab -->
+        <div id="dashboard" class="tab-content active">
+            <div class="stats-grid">
+                <div class="stat-card">
+                    <div class="stat-icon players">👥</div>
+                    <div class="stat-info">
+                        <span class="stat-value" id="playerCount">0</span>
+                        <span class="stat-label">Игроков на сервере</span>
+                    </div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon map">🗺️</div>
+                    <div class="stat-info">
+                        <span class="stat-value" id="mapName">-</span>
+                        <span class="stat-label">Карта</span>
+                    </div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon detections">⚠️</div>
+                    <div class="stat-info">
+                        <span class="stat-value" id="totalDetections">0</span>
+                        <span class="stat-label">Всего детекций</span>
+                    </div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon bans">🚫</div>
+                    <div class="stat-info">
+                        <span class="stat-value" id="totalBans">0</span>
+                        <span class="stat-label">Забаненных</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="dashboard-grid">
+                <div class="panel">
+                    <h3>📈 Статус античита</h3>
+                    <div class="status-list">
+                        <div class="status-item">
+                            <span class="status-dot online"></span>
+                            <span>Античит активен</span>
+                        </div>
+                        <div class="status-item">
+                            <span class="status-label">Версия:</span>
+                            <span class="status-value">0.5.0</span>
+                        </div>
+                        <div class="status-item">
+                            <span class="status-label">Модулей:</span>
+                            <span class="status-value" id="moduleCount">0</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <h3>🔔 Последние детекции</h3>
+                    <div id="recentDetections" class="detections-list">
+                        <p class="empty-message">Нет недавних детекций</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Players Tab -->
+        <div id="players" class="tab-content">
+            <div class="panel full-width">
+                <div class="panel-header">
+                    <h3>👥 Игроки на сервере</h3>
+                    <button class="refresh-btn" onclick="loadPlayers()">🔄 Обновить</button>
+                </div>
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>#</th>
+                            <th>Имя</th>
+                            <th>SteamID</th>
+                            <th>Статус</th>
+                            <th>Команда</th>
+                            <th>Действия</th>
+                        </tr>
+                    </thead>
+                    <tbody id="playersTable">
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Detections Tab -->
+        <div id="detections" class="tab-content">
+            <div class="panel full-width">
+                <div class="panel-header">
+                    <h3>⚠️ Статистика детекций</h3>
+                    <button class="refresh-btn" onclick="loadStats()">🔄 Обновить</button>
+                </div>
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Игрок</th>
+                            <th>SteamID</th>
+                            <th>Всего детекций</th>
+                            <th>Детекции по модулям</th>
+                            <th>Первая активность</th>
+                            <th>Последняя активность</th>
+                        </tr>
+                    </thead>
+                    <tbody id="statsTable">
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Bans Tab -->
+        <div id="bans" class="tab-content">
+            <div class="panel full-width">
+                <div class="panel-header">
+                    <h3>🚫 Список банов</h3>
+                    <button class="refresh-btn" onclick="loadBans()">🔄 Обновить</button>
+                </div>
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Игрок</th>
+                            <th>SteamID</th>
+                            <th>Причина</th>
+                            <th>Модули</th>
+                            <th>Дата</th>
+                            <th>Карта</th>
+                        </tr>
+                    </thead>
+                    <tbody id="bansTable">
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Modules Tab -->
+        <div id="modules" class="tab-content">
+            <div class="modules-grid" id="modulesList">
+            </div>
+        </div>
+
+        <!-- Settings Tab -->
+        <div id="settings" class="tab-content">
+            <div class="settings-grid">
+                <div class="panel">
+                    <h3>⚙️ Настройки веб-панели</h3>
+                    <form id="settingsForm" onsubmit="saveSettings(event)">
+                        <div class="form-group">
+                            <label>Порт сервера</label>
+                            <input type="number" id="settingPort" value="8080" min="1024" max="65535">
+                        </div>
+                        <div class="form-group">
+                            <label>Пароль</label>
+                            <input type="text" id="settingPassword" value="admin">
+                        </div>
+                        <div class="form-group checkbox">
+                            <label>
+                                <input type="checkbox" id="settingRequirePassword" checked>
+                                Требовать пароль
+                            </label>
+                        </div>
+                        <div class="form-group checkbox">
+                            <label>
+                                <input type="checkbox" id="settingEnabled" checked>
+                                Включить панель
+                            </label>
+                        </div>
+                        <button type="submit" class="save-btn">💾 Сохранить</button>
+                    </form>
+                </div>
+
+                <div class="panel">
+                    <h3>ℹ️ Информация</h3>
+                    <div class="info-list">
+                        <p><strong>Название:</strong> TB Anti-Cheat</p>
+                        <p><strong>Версия:</strong> 0.5.0</p>
+                        <p><strong>Автор:</strong> Killer_bigpoint</p>
+                        <p><strong>Платформа:</strong> Counter-Strike 2</p>
+                        <p><strong>Framework:</strong> CounterStrikeSharp</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>

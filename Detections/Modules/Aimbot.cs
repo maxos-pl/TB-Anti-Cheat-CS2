@@ -18,25 +18,37 @@ namespace TBAntiCheat.Detections.Modules
 
         public float MaxAimbotAngle { get; set; } = 30f;
         public int MaxDetectionsBeforeAction { get; set; } = 2;
+        public int SmoothingWindow { get; set; } = 3; // Для скользящего среднего
+        public bool EnableSmoothCheck { get; set; } = true; // Проверка на идеальное движение
     }
 
     internal class PlayerAimbotData
     {
         internal required Vector3[] eyeAngleHistory;
         internal required int historyIndex;
+        internal required float[] angleDiffs;
+        internal required int diffIndex;
 
-        internal required int detections;
+        internal int detections;
+        internal int smoothDetections;
+        internal float totalAngleChange;
+        internal int angleSamples;
 
         internal void Reset()
         {
             historyIndex = 0;
+            diffIndex = 0;
+            detections = 0;
+            smoothDetections = 0;
+            totalAngleChange = 0;
+            angleSamples = 0;
         }
     }
 
     /*
      * Module: Aimbot
-     * Purpose: Detect players which flick with their eye angles at high velocity. Nobody can reliably flick 20+ degrees in a single tick and still hit players
-     * NOTE: For some reason EyeAngles is not properly synched from client to server I think? Either way this module will always be unreliable against rage hackers
+     * Purpose: Detect players which flick with their eye angles at high velocity
+     * Improvements: Continuous tick-by-tick checking, moving average, smooth detection
      */
     internal class Aimbot : BaseModule
     {
@@ -44,7 +56,8 @@ namespace TBAntiCheat.Detections.Modules
         internal override ActionType ActionType => config.Config.DetectionAction;
         internal override bool AlertDiscord => config.Config.AlertDiscord;
 
-        private const int aimbotMaxHistory = 64; //1 entire second worth of history (considering the tickrate is 64)
+        private const int aimbotMaxHistory = 128; // 2 секунды истории при 64 tickrate
+        private const int angleDiffHistory = 64;  // 1 секунда истории углов
 
         private readonly BaseConfig<AimbotSaveData> config;
         private readonly PlayerAimbotData[] playerData;
@@ -55,50 +68,168 @@ namespace TBAntiCheat.Detections.Modules
             playerData = new PlayerAimbotData[Server.MaxPlayers];
 
             CommandHandler.RegisterCommand("tbac_aimbot_enable", "Activates/Deactivates the aimbot detection", OnEnableCommand);
-            CommandHandler.RegisterCommand("tbac_aimbot_action", "Which action to take on the player. 0 = none | 1 = log | 2 = kick | 3 = ban", OnActionCommand);
+            CommandHandler.RegisterCommand("tbac_aimbot_action", "Which action to take. 0=none | 1=log | 2=kick | 3=ban", OnActionCommand);
             CommandHandler.RegisterCommand("tbac_aimbot_angle", "Max angle in a single tick before detection", OnAngleCommand);
-            CommandHandler.RegisterCommand("tbac_aimbot_detections", "Maximum detections before an action should be taken", OnDetectionsCommand);
+            CommandHandler.RegisterCommand("tbac_aimbot_detections", "Maximum detections before an action", OnDetectionsCommand);
+            CommandHandler.RegisterCommand("tbac_aimbot_smooth", "Enable smooth movement check", OnSmoothCommand);
 
-            Globals.Log($"[TBAC] Aimbot Initialized");
+            Globals.Log($"[TBAC] Aimbot Initialized (Enhanced)");
         }
 
         internal override void OnPlayerJoin(PlayerData player)
         {
-            if (player.IsBot == true)
-            {
-                return;
-            }
+            if (player.IsBot) return;
 
             playerData[player.Index] = new PlayerAimbotData()
             {
                 eyeAngleHistory = new Vector3[aimbotMaxHistory],
                 historyIndex = 0,
-
-                detections = 0
+                angleDiffs = new float[angleDiffHistory],
+                diffIndex = 0,
+                detections = 0,
+                smoothDetections = 0,
+                totalAngleChange = 0,
+                angleSamples = 0
             };
         }
 
         internal override void OnPlayerDead(PlayerData victim, PlayerData shooter)
         {
-            if (config.Config.DetectionEnabled == false)
+            if (config.Config.DetectionEnabled == false) return;
+            if (shooter.IsBot) return;
+
+            // Проверяем детекции при смерти (оригинальная логика + новая)
+            CheckAimbotOnDeath(shooter, victim);
+        }
+
+        internal override void OnPlayerTick(PlayerData player)
+        {
+            if (config.Config.DetectionEnabled == false) return;
+            if (player.IsBot) return;
+
+            PlayerAimbotData aimbotData = playerData[player.Index];
+
+            // Получаем текущие углы
+            QAngle eyeAngles = player.Pawn.EyeAngles;
+            Vector3 currentAngle = new Vector3(eyeAngles.X, eyeAngles.Y, eyeAngles.Z);
+
+            // Сохраняем в историю
+            aimbotData.eyeAngleHistory[aimbotData.historyIndex] = currentAngle;
+            aimbotData.historyIndex++;
+            if (aimbotData.historyIndex >= aimbotMaxHistory)
             {
-                return;
+                aimbotData.historyIndex = 0;
             }
 
-            if (shooter.IsBot == true)
+            // Вычисляем разницу углов с предыдущим тиком
+            int prevIndex = aimbotData.historyIndex;
+            if (prevIndex >= aimbotMaxHistory) prevIndex = 0;
+
+            Vector3 lastAngle = aimbotData.eyeAngleHistory[prevIndex];
+            float angleDiff = CalculateAngleDistance(lastAngle, currentAngle);
+
+            // Сохраняем разницу в историю для скользящего среднего
+            aimbotData.angleDiffs[aimbotData.diffIndex] = angleDiff;
+            aimbotData.diffIndex++;
+            if (aimbotData.diffIndex >= angleDiffHistory)
             {
-                return;
+                aimbotData.diffIndex = 0;
             }
 
+            // Считаем статистику
+            aimbotData.totalAngleChange += angleDiff;
+            aimbotData.angleSamples++;
+
+            // Проверяем на аимбот в реальном времени
+            CheckAimbotOnTick(player, aimbotData, angleDiff);
+        }
+
+        internal override void OnPlayerShoot(PlayerData player)
+        {
+            if (config.Config.DetectionEnabled == false) return;
+            if (player.IsBot) return;
+
+            var aimbotData = playerData[player.Index];
+
+            // Проверяем угол в момент выстрела
+            int prevIndex = aimbotData.historyIndex;
+            if (prevIndex >= aimbotMaxHistory) prevIndex = 0;
+
+            Vector3 lastAngle = aimbotData.eyeAngleHistory[prevIndex];
+            QAngle currentEyeAngles = player.Pawn.EyeAngles;
+            Vector3 currentAngle = new Vector3(currentEyeAngles.X, currentEyeAngles.Y, currentEyeAngles.Z);
+
+            float angleDiff = CalculateAngleDistance(lastAngle, currentAngle);
+
+            // Если выстрел произошёл сразу после большого изменения угла — подозрительно
+            if (angleDiff > config.Config.MaxAimbotAngle * 0.5f)
+            {
+                Globals.Log($"[TBAC] {player.PlayerName}: Suspicious aimbot on shoot -> {angleDiff:F2}°");
+            }
+        }
+
+        internal override void OnRoundStart()
+        {
+            foreach (var player in Globals.Players)
+            {
+                if (player == null || player.IsBot) continue;
+
+                PlayerAimbotData aimbotData = playerData[player.Index];
+                aimbotData.Reset();
+            }
+        }
+
+        // ----- Detection Methods -----
+
+        private void CheckAimbotOnTick(PlayerData player, PlayerAimbotData data, float currentAngleDiff)
+        {
+            float maxAngle = config.Config.MaxAimbotAngle;
+
+            // Проверка 1: Мгновенный флик
+            if (currentAngleDiff > maxAngle)
+            {
+                data.detections++;
+                Globals.Log($"[TBAC] {player.PlayerName}: Flick detected -> {currentAngleDiff:F2}° ({data.detections}/{config.Config.MaxDetectionsBeforeAction})");
+
+                if (data.detections >= config.Config.MaxDetectionsBeforeAction)
+                {
+                    OnAimbotDetected(player, data, $"Flick: {currentAngleDiff:F2}°");
+                    return;
+                }
+            }
+
+            // Проверка 2: Скользящее среднее (для обнаружения плавного аимбота)
+            if (config.Config.EnableSmoothCheck && data.angleSamples >= config.Config.SmoothingWindow)
+            {
+                float movingAvg = CalculateMovingAverage(data.angleDiffs, config.Config.SmoothingWindow);
+                
+                // Если среднее изменение угла стабильно высокое — подозрительно
+                if (movingAvg > maxAngle * 0.3f && movingAvg < maxAngle)
+                {
+                    data.smoothDetections++;
+                    
+                    if (data.smoothDetections >= config.Config.MaxDetectionsBeforeAction * 2)
+                    {
+                        OnAimbotDetected(player, data, $"Smooth aim: {movingAvg:F2}° avg");
+                        data.smoothDetections = 0;
+                    }
+                }
+            }
+        }
+
+        private void CheckAimbotOnDeath(PlayerData shooter, PlayerData victim)
+        {
             PlayerAimbotData aimbotData = playerData[shooter.Index];
+            float maxAngle = config.Config.MaxAimbotAngle;
 
+            // Анализируем историю углов перед убийством
             int historyIndex = aimbotData.historyIndex;
             Vector3 lastAngle = aimbotData.eyeAngleHistory[historyIndex];
 
-            float maxAngle = config.Config.MaxAimbotAngle;
-
             historyIndex++;
-            for (int i = historyIndex; i < aimbotMaxHistory; i++)
+            if (historyIndex >= aimbotMaxHistory) historyIndex = 0;
+
+            for (int i = 0; i < aimbotMaxHistory; i++)
             {
                 if (historyIndex >= aimbotMaxHistory)
                 {
@@ -106,19 +237,17 @@ namespace TBAntiCheat.Detections.Modules
                 }
 
                 Vector3 currentAngle = aimbotData.eyeAngleHistory[historyIndex];
-                float angleDiff = Distance(lastAngle, currentAngle);
+                float angleDiff = CalculateAngleDistance(lastAngle, currentAngle);
 
-                //Normalize the angle so we can use it for our aimbot detection logic
+                // Нормализуем угол
                 if (angleDiff > 180f)
                 {
-                    angleDiff = MathF.Abs(angleDiff - 360);
+                    angleDiff = Math.Abs(angleDiff - 360);
                 }
-
-                //Server.PrintToChatAll($"{i}: {shooter.Controller.PlayerName} -> {angleDiff}");
 
                 if (angleDiff > maxAngle)
                 {
-                    OnAimbotDetected(shooter, aimbotData, angleDiff);
+                    OnAimbotDetected(shooter, aimbotData, $"Post-death check: {angleDiff:F2}°");
                     break;
                 }
 
@@ -127,80 +256,51 @@ namespace TBAntiCheat.Detections.Modules
             }
         }
 
-        internal override void OnPlayerTick(PlayerData player)
+        private void OnAimbotDetected(PlayerData player, PlayerAimbotData data, string details)
         {
-            if (config.Config.DetectionEnabled == false)
-            {
-                return;
-            }
-
-            if (player.IsBot == true)
-            {
-                return;
-            }
-
-            PlayerAimbotData aimbotData  = playerData[player.Index];
-
-            QAngle eyeAngles = player.Pawn.EyeAngles;
-            aimbotData.eyeAngleHistory[aimbotData.historyIndex] = new Vector3(eyeAngles.X, eyeAngles.Y, eyeAngles.Z);
-
-            aimbotData.historyIndex++;
-            if (aimbotData.historyIndex == aimbotMaxHistory)
-            {
-                aimbotData.historyIndex = 0;
-            }
-        }
-
-        internal override void OnRoundStart()
-        {
-            foreach (PlayerData player in Globals.Players)
-            {
-                if (player == null)
-                {
-                    continue;
-                }
-
-                if (player.IsBot == true)
-                {
-                    continue;
-                }
-
-                PlayerAimbotData aimbotData = playerData[player.Index];
-                aimbotData.Reset();
-            }
-        }
-
-        private void OnAimbotDetected(PlayerData player, PlayerAimbotData data, float angleDiff)
-        {
-            int maxDetections = config.Config.MaxDetectionsBeforeAction;
-
-            data.detections++;
-            Globals.Log($"[TBAC] {player.Controller.PlayerName}: Suspicious aimbot -> {angleDiff} degrees ({data.detections}/{maxDetections} detections) | weapon: {player.GetWeapon()?.DesignerName ?? "Invalid Weapon"}");
-
-            if (data.detections < maxDetections)
-            {
-                return;
-            }
-
-            string reason = $"Aimbot -> {angleDiff}";
+            string reason = $"Aimbot -> {details}";
             OnPlayerDetected(player, reason);
+            
+            // Частичный сброс
+            data.detections = 0;
         }
 
-        // ----- Commands ----- \\
+        // ----- Helper Functions -----
+
+        public static float CalculateAngleDistance(Vector3 a, Vector3 b)
+        {
+            float deltaX = Math.Abs(a.X - b.X);
+            float deltaY = Math.Abs(a.Y - b.Y);
+            float deltaZ = Math.Abs(a.Z - b.Z);
+
+            // Используем только X и Y для детекции (pitch и yaw)
+            return MathF.Sqrt(deltaX * deltaX + deltaY * deltaY);
+        }
+
+        private float CalculateMovingAverage(float[] values, int windowSize)
+        {
+            if (values.Length < windowSize) return 0f;
+
+            float sum = 0;
+            int count = 0;
+            int startIndex = values.Length - windowSize;
+
+            for (int i = startIndex; i < values.Length; i++)
+            {
+                sum += values[i];
+                count++;
+            }
+
+            return count > 0 ? sum / count : 0f;
+        }
+
+        // ----- Commands -----
 
         [RequiresPermissions("@css/admin")]
         private void OnEnableCommand(CCSPlayerController? player, CommandInfo command)
         {
-            if (command.ArgCount != 2)
-            {
-                return;
-            }
-
-            string arg = command.ArgByIndex(1);
-            if (bool.TryParse(arg, out bool state) == false)
-            {
-                return;
-            }
+            if (command.ArgCount != 2) return;
+            if (!bool.TryParse(command.ArgByIndex(1), out bool state)) return;
 
             config.Config.DetectionEnabled = state;
             config.Save();
@@ -209,22 +309,11 @@ namespace TBAntiCheat.Detections.Modules
         [RequiresPermissions("@css/admin")]
         private void OnActionCommand(CCSPlayerController? player, CommandInfo command)
         {
-            if (command.ArgCount != 2)
-            {
-                return;
-            }
+            if (command.ArgCount != 2) return;
+            if (!int.TryParse(command.ArgByIndex(1), out int action)) return;
 
-            string arg = command.ArgByIndex(1);
-            if (int.TryParse(arg, out int action) == false)
-            {
-                return;
-            }
-
-            ActionType actionType = (ActionType)action;
-            if (config.Config.DetectionAction.HasFlag(actionType) == false)
-            {
-                return;
-            }
+            var actionType = (ActionType)action;
+            if (!Enum.IsDefined(typeof(ActionType), actionType)) return;
 
             config.Config.DetectionAction = actionType;
             config.Save();
@@ -233,14 +322,12 @@ namespace TBAntiCheat.Detections.Modules
         [RequiresPermissions("@css/admin")]
         private void OnAngleCommand(CCSPlayerController? player, CommandInfo command)
         {
-            if (command.ArgCount != 2)
-            {
-                return;
-            }
+            if (command.ArgCount != 2) return;
+            if (!float.TryParse(command.ArgByIndex(1), out float angle)) return;
 
-            string arg = command.ArgByIndex(1);
-            if (float.TryParse(arg, out float angle) == false)
+            if (angle < 1f || angle > 180f)
             {
+                Globals.Log($"[TBAC] Angle must be between 1 and 180");
                 return;
             }
 
@@ -251,14 +338,12 @@ namespace TBAntiCheat.Detections.Modules
         [RequiresPermissions("@css/admin")]
         private void OnDetectionsCommand(CCSPlayerController? player, CommandInfo command)
         {
-            if (command.ArgCount != 2)
-            {
-                return;
-            }
+            if (command.ArgCount != 2) return;
+            if (!int.TryParse(command.ArgByIndex(1), out int detections)) return;
 
-            string arg = command.ArgByIndex(1);
-            if (int.TryParse(arg, out int detections) == false)
+            if (detections < 1 || detections > 20)
             {
+                Globals.Log($"[TBAC] Detections must be between 1 and 20");
                 return;
             }
 
@@ -266,16 +351,14 @@ namespace TBAntiCheat.Detections.Modules
             config.Save();
         }
 
-        // ----- Helper Functions ----- \\
-
-        public static float Distance(Vector3 a, Vector3 b)
+        [RequiresPermissions("@css/admin")]
+        private void OnSmoothCommand(CCSPlayerController? player, CommandInfo command)
         {
-            float newX = a.X - b.X;
-            float newY = a.Y - b.Y;
-            float newZ = a.Z - b.Z;
+            if (command.ArgCount != 2) return;
+            if (!bool.TryParse(command.ArgByIndex(1), out bool enable)) return;
 
-            float distance = MathF.Sqrt(newX * newX + newY * newY + newZ * newZ);
-            return distance;
+            config.Config.EnableSmoothCheck = enable;
+            config.Save();
         }
     }
 }

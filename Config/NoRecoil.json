@@ -1,0 +1,7 @@
+{
+  "DetectionEnabled": true,
+  "DetectionAction": 2,
+  "AlertDiscord": false,
+  "MaxDetectionsBeforeAction": 5,
+  "RecoilTolerance": 0.15
+}

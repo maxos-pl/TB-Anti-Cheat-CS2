@@ -1,0 +1,7 @@
+{
+  "DetectionEnabled": true,
+  "DetectionAction": 2,
+  "AlertDiscord": false,
+  "MaxDetectionsBeforeAction": 3,
+  "ReactionTimeThreshold": 50
+}

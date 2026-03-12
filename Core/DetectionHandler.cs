@@ -16,54 +16,44 @@ namespace TBAntiCheat.Core
     {
         internal static void OnPlayerDetected(DetectionMetadata metadata)
         {
-            if (metadata.module.AlertDiscord == true)
+            // Добавляем статистику детекции
+            var stats = Globals.GetOrCreatePlayerStats(metadata.player.Index);
+            stats.AddDetection(metadata.module.Name);
+
+            // Отправляем уведомление в Discord если включено
+            if (metadata.module.AlertDiscord)
             {
-                NotifyDiscord(metadata);
+                DiscordIntegration.SendDetectionAlert(metadata, metadata.player);
             }
 
             switch (metadata.module.ActionType)
             {
-                case ActionType.None: { return; }
+                case ActionType.None: 
+                    return;
 
                 case ActionType.Log:
                 {
-                    Globals.Log($"[TBAC] {metadata.player.Controller.PlayerName} is suspected of using {metadata.module.Name} ({metadata.reason})");
+                    Globals.Log($"[TBAC] {metadata.player.Controller.PlayerName} подозревается в использовании {metadata.module.Name} ({metadata.reason})");
                     break;
                 }
 
                 case ActionType.Kick:
                 {
-                    Globals.Log($"[TBAC] {metadata.player.Controller.PlayerName} was kicked for using {metadata.module.Name} ({metadata.reason})");
+                    Globals.Log($"[TBAC] {metadata.player.Controller.PlayerName} был кикнут за использование {metadata.module.Name} ({metadata.reason})");
 
                     metadata.player.Disconnect(NetworkDisconnectionReason.NETWORK_DISCONNECT_DISCONNECT_BY_SERVER);
-
                     break;
                 }
 
                 case ActionType.Ban:
                 {
-                    Globals.Log($"[TBAC] {metadata.player.Controller.PlayerName} was kicked for using {metadata.module.Name} ({metadata.reason})");
+                    Globals.Log($"[TBAC] {metadata.player.Controller.PlayerName} был забанен за использование {metadata.module.Name} ({metadata.reason})");
 
-                    BanHandler.BanPlayer(metadata.player, $"Kicked for usage of {metadata.module.Name}");
+                    _ = BanHandler.BanPlayerAsync(metadata.player, $"Использование {metadata.module.Name}", metadata.module.Name);
                     metadata.player.Disconnect(NetworkDisconnectionReason.NETWORK_DISCONNECT_DISCONNECT_BY_SERVER);
-
                     break;
                 }
             }
-        }
-
-        private static void NotifyDiscord(DetectionMetadata metadata)
-        {
-            string content = $"**----- CHEATER DETECTED -----**\n```" +
-                $"Detection: {metadata.module.Name}\n" +
-                $"Weapon: {metadata.player.GetWeapon().DesignerName}\n" +
-                $"Info: {metadata.reason}\n\n" +
-                $"Name: {metadata.player.PlayerName}\n" +
-                $"SteamID: {metadata.player.SteamID}\n" +
-                $"Time: {metadata.time}" +
-                $"```";
-
-            DiscordIntegration.SendWebhook(content);
         }
     }
 }
